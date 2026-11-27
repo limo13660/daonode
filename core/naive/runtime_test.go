@@ -101,6 +101,48 @@ func TestOfficialNaiveHTTP2UsesCommonAccounting(t *testing.T) {
 	_ = response.Body.Close()
 }
 
+func TestRoutineTLSProbeErrorsAreFiltered(t *testing.T) {
+	tests := []struct {
+		name    string
+		message string
+		want    bool
+	}{
+		{
+			name:    "latency probe timeout",
+			message: "http: TLS handshake error from 203.0.113.1:12345: read tcp 192.0.2.1:443->203.0.113.1:12345: i/o timeout",
+			want:    true,
+		},
+		{
+			name:    "probe closed before handshake",
+			message: "http: TLS handshake error from 203.0.113.1:12345: EOF",
+			want:    true,
+		},
+		{
+			name:    "listener reload closed connection",
+			message: "http: TLS handshake error from 203.0.113.1:12345: use of closed network connection",
+			want:    true,
+		},
+		{
+			name:    "unexpected TLS error remains visible",
+			message: "http: TLS handshake error from 203.0.113.1:12345: tls: client offered only unsupported versions",
+			want:    false,
+		},
+		{
+			name:    "non handshake server error remains visible",
+			message: "http: accept error: too many open files",
+			want:    false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := isRoutineTLSProbeError(test.message); got != test.want {
+				t.Fatalf("isRoutineTLSProbeError(%q) = %t, want %t", test.message, got, test.want)
+			}
+		})
+	}
+}
+
 func TestNaiveUserDeletionHotUpdatesOfficialHandler(t *testing.T) {
 	limiter.Init()
 	info := testNodeInfo(reserveTCPPort(t))

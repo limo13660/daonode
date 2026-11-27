@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	stdlog "log"
 	"net"
 	"net/http"
 	"strings"
@@ -63,6 +64,10 @@ func startServer(info *panel.NodeInfo, services *shared.RuntimeServices, snapsho
 			IdleTimeout:       5 * time.Minute,
 		}
 		if tlsConfig != nil {
+			// TCP latency probes and scanners often connect to a TLS port without
+			// completing a TLS handshake. Keep those routine disconnects out of
+			// the service log while retaining unexpected HTTP/TLS server errors.
+			httpServer.ErrorLog = stdlog.New(tlsProbeLogFilter{}, "", 0)
 			httpServer.TLSConfig = tlsConfig
 			if err := http2.ConfigureServer(httpServer, &http2.Server{}); err != nil {
 				_ = listener.Close()
@@ -152,6 +157,26 @@ func joinServerErrors(errs ...error) error {
 		filtered = append(filtered, err)
 	}
 	return errors.Join(filtered...)
+}
+
+type tlsProbeLogFilter struct{}
+
+func (tlsProbeLogFilter) Write(message []byte) (int, error) {
+	line := strings.TrimSpace(string(message))
+	if isRoutineTLSProbeError(line) {
+		return len(message), nil
+	}
+	log.Info(line)
+	return len(message), nil
+}
+
+func isRoutineTLSProbeError(message string) bool {
+	if !strings.HasPrefix(message, "http: TLS handshake error from ") {
+		return false
+	}
+	return strings.HasSuffix(message, ": EOF") ||
+		strings.Contains(message, ": i/o timeout") ||
+		strings.HasSuffix(message, ": use of closed network connection")
 }
 
 func buildTLSConfig(common *panel.CommonNode) (*tls.Config, error) {
